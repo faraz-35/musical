@@ -646,44 +646,23 @@ let generating = false;
     }
   }
 
-  // Records the extension understands. The backend stamps "v" on every record
-  // it returns; a stored copy without it predates the current contract (e.g.
-  // whole-verse line grouping), so it is replaced by the backend's copy.
-  const CURRENT_RECORD_V = 2;
-
+  // Schema version does not indicate freshness. Check the local service on
+  // each navigation and keep Firefox storage as the offline fallback.
   async function loadFromCache(videoId) {
     const key = "musical:" + videoId;
-    const bag = await api.storage.local.get(key);
-    const rec = bag && bag[key] ? bag[key] : null;
-    let local = null;
-    if (rec && Array.isArray(rec.lines)) {
-      // Self-heal stale records: the backend now guarantees monotonic, non-empty
-      // spans, but browser.storage.local is NOT versioned (per AGENTS.md), so a
-      // record written by an older backend — or left in place after a FAILED
-      // /resync — can contain end <= start lines that render as backwards
-      // spans ("2:50–1:50"). Repair and persist so it doesn't recur.
-      if (sanitizeRecord(rec)) {
-        await api.storage.local.set({ [key]: rec });
-      }
-      // Refresh pre-release local copies once so corrected backend records
-      // show the right lyrics when the timing panel opens. Keep offline fallback.
-      if (rec.v >= CURRENT_RECORD_V && rec.refreshed) return rec;
-      local = rec;
-    }
-    // No usable local copy: check the backend cache (read-only, costs nothing —
-    // this is NOT auto-processing). A hit is adopted and stored, so the pill
-    // shows ⚙ and the lyrics render without a click.
     try {
       const resp = await sendWithRetry({ type: "get", videoId }, 2);
-      if (resp && resp.ok && resp.rec && Array.isArray(resp.rec.lines)) {
-        resp.rec.refreshed = true;
-        await api.storage.local.set({ [key]: resp.rec });
+      if (resp?.ok && Array.isArray(resp.rec?.lines)) {
+        await api.storage.local.set({ [key]: resp.rec }).catch(console.warn);
         return resp.rec;
       }
     } catch (e) {
-      // Backend down or unreachable: fall through to whatever we have.
+      // Background or backend unavailable.
     }
-    return local;
+    const rec = (await api.storage.local.get(key))[key];
+    if (!Array.isArray(rec?.lines)) return null;
+    if (sanitizeRecord(rec)) await api.storage.local.set({ [key]: rec });
+    return rec;
   }
 
   // Repair a record's lines in place. Returns true if anything changed.
