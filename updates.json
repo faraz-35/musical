@@ -26,6 +26,11 @@
           "version": "0.1.4",
           "update_link": "https://github.com/faraz-35/musical/releases/download/v0.1.4/efccf9e378804b7fb185-0.1.4.xpi",
           "update_hash": "sha256:857b8ec599c39bd4902ccdde4a3a2f5b318c9ec400d03f67a5460ba77bc5e787"
+        },
+        {
+          "version": "0.1.5",
+          "update_link": "https://github.com/faraz-35/musical/releases/download/v0.1.5/efccf9e378804b7fb185-0.1.5.xpi",
+          "update_hash": "sha256:0929b183742ea110698bdb98c8d1134ae3978fcd9a3b2bb13846ec50b5a33754"
         }
       ]
     }
