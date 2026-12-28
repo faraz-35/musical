@@ -148,8 +148,7 @@ Backend runtime errors (tracebacks) are written to `backend/musical.log` (gitign
   cached record, not processing: no yt-dlp download, no Whisper, no LLM call
   happens without the click.
 - **The trigger is a native action-bar pill, not a floating button.**
-  `injectActionBarButton` clones a real sibling action button (the last child
-  of `#top-level-buttons-computed` / `#flexible-item-buttons`) and mutates its
+  `ensureActionBarButton` uses the visible watch controls and owns the
   glyph + label. One element, two states set by `updateActionBtn`: idle (♫,
   click → generate) and ready (⚙, click → open the sync panel). It cannot be
   dragged — it lives wherever YouTube puts the action bar. The dense sync
@@ -293,25 +292,13 @@ Backend runtime errors (tracebacks) are written to `backend/musical.log` (gitign
    "music"/"موسیقی" placeholders instead of transcribing. This is why the
   re-sync path uses transcription for TIMING ONLY and never trusts its text
   (see `align.py`).
-8. **Action-bar pill must CLONE a real button, never build one.** YouTube's
-   button look lives in build-specific, obfuscated BEM classes
-   (`yt-spec-button-shape-next--*`) that change between releases. Building a
-   `<button>` from scratch breaks on the next YouTube build. `injectActionBarButton`
-   clones the last child of the action bar (`#top-level-buttons-computed` →
-   `#flexible-item-buttons` → menu div fallback chain) and mutates its glyph +
-   aria-label. The bar is recreated on every `yt-navigate-finish`, so
-   `ensureActionBarButton` retries injection on a backoff. Stamp our injected
-   node with `data-musical` so we can find/avoid duplicating it. If the bar
-   ever fails to be found, the pill simply won't appear — the page otherwise
-   works. (This is the same technique Return YouTube Dislike uses.)
-   **The bar is ALSO rebuilt outside navigation events.** On watch→watch
-   navigation (next song / autoplay) the bar often still holds the previous
-   video's buttons when the retry loop runs, so injection succeeds — then
-   YouTube swaps the row seconds later and discards our clone. A
-   `MutationObserver` on `document.body` re-runs `ensureActionBarButton`
-   whenever our node is detached while on a watch page (coalesced to one
-   `contains()` check per mutation burst). Do not remove it: without it the
-   pill silently disappears when the song changes.
+8. **Keep the pill outside the collapsible Share/Save menu.** Shallow-clone
+   a native button shell when available. Do not copy hidden state, listeners
+   or custom renderer internals. A plain fallback keeps the button available
+   while menu controls load. Mount before awaiting storage. Watch for removal
+   and recheck the active visible layout even when the old row is connected.
+   Test hidden previous rows, delayed replacements, navigation without events,
+   late cache replies and the 15-minute duration rule.
 9. **yt-dlp needs a JS runtime (Deno) + the `yt-dlp[default]` extra.** YouTube
    extraction now requires executing JS (nsig / player challenges). Without a
    runtime, every fetch fails with the misleading **"This video is not

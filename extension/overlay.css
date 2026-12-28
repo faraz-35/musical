@@ -64,18 +64,27 @@
   opacity: 0.88;
 }
 
-/* ---- native action-bar pill (injected, not floating) ----
-   We clone a real YouTube action button (see content.js injectActionBarButton),
-   so the base look is inherited from YouTube's own classes. We only override
-   our two custom states:
-     .musical-ready   — subtitles cached; nudge the icon to a brighter tone so
-                        the user sees it's active, WITHOUT a background box.
-     .musical-loading — backend generate in flight.
-   Selectors are scoped under our data-musical marker so they never leak onto
-   real YouTube buttons. */
+/* A real button, independent of YouTube's build-specific icon wrappers. */
+button[data-musical="musical-action-btn"] {
+  display: inline-flex;
+  flex: 0 0 36px;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  margin: 0 8px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--yt-spec-badge-chip-background, #8883);
+  color: var(--yt-spec-text-primary, inherit);
+  font: bold 21px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
 
-[data-musical="musical-action-btn"].musical-ready .yt-spec-button-shape-next__icon {
-  filter: hue-rotate(155deg) saturate(2.2);
+button[data-musical="musical-action-btn"]:hover {
+  background: var(--yt-spec-button-chip-background-hover, #8886);
 }
 
 [data-musical="musical-action-btn"].musical-loading {

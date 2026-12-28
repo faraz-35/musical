@@ -20,10 +20,6 @@
 let overlayEl, romanizedEl, directEl, meaningEl, statusEl;
 let syncPanelEl, syncValueEl, syncListEl;
 let resyncBtnEl;
-// The injected native action-bar pill. We clone a real YouTube action button
-// (see injectActionBarButton) so it inherits YouTube's build-specific styling.
-// One element, two states: idle (♫, click → generate) / ready (⚙, click →
-// open the sync panel). null until injection succeeds on a watch page.
 let actionBtnEl = null;
 // True while a backend generate is in flight (disables the pill click).
 let generating = false;
@@ -195,6 +191,7 @@ let generating = false;
   async function loadSync(videoId) {
     const n = currentRecord ? currentRecord.lines.length : 0;
     const bag = await api.storage.local.get(syncKey(videoId));
+    if (videoId !== getVideoId()) return;
     syncData = normalizeSyncData(bag && bag[syncKey(videoId)], n);
     selectedLineIdx = -1;
     renderSync();
@@ -274,120 +271,66 @@ let generating = false;
     api.storage.local.set({ [DISP_KEY]: displayPrefs });
   }
 
-  // ---- native action-bar pill injection ----
-  // The trigger used to be a floating, draggable button. It now lives inside
-  // YouTube's own action bar (the Like/Share/Save row) as a native-looking
-  // pill. We can't style that from scratch: YouTube's button look comes from
-  // build-specific, obfuscated BEM classes (yt-spec-button-shape-next--*) that
-  // change between releases. So we CLONE a real sibling action button — which
-  // inherits YouTube's Polymer-initialized internals + style-scope classes —
-  // and mutate its icon/label. This is the same technique Return YouTube
-  // Dislike (and other action-bar extensions) use; building a node from
-  // scratch breaks on the next YouTube build.
-  //
-  // One element, two states, set by updateActionBtn():
-  //   idle  (no cached subs) → ♫ glyph, click generates subtitles.
-  //   ready (cached)         → ⚙ glyph, click opens the sync panel.
-  // Never visible off the watch page or on >15min videos (same gates as before).
-
-  // Fallback chain for the action-bar container. YouTube's layout has changed
-  // across builds (#top-level-buttons-computed is the classic watch bar;
-  // #flexible-item-buttons and a bare menu div are newer fallbacks), so we try
-  // each in order and take whichever has a cloneable child button.
-  const ACTION_BAR_SELECTORS = [
-    "#top-level-buttons-computed",
-    "#flexible-item-buttons",
-    "ytd-menu-renderer > div#container",
-    "ytd-menu-renderer > div",
+  // Keep the control outside YouTube's collapsible menu. Its custom elements
+  // can be recycled, hidden or stripped of their children after navigation.
+  const buttonSelector = '[data-musical="musical-action-btn"]';
+  const hosts = [
+    "ytd-watch-metadata #actions", "#primary #actions", "#info #menu",
+    "ytd-watch-metadata #top-row", "#above-the-fold #top-row",
+    "ytd-watch-metadata", "ytd-video-primary-info-renderer", "#below",
+    "#primary-inner",
   ];
-  // Marker we stamp on our injected node so we never double-inject and can find
-  // it again across YouTube's own re-renders.
-  const ACTION_BTN_MARKER = "musical-action-btn";
 
-  // Find an existing YouTube action button to clone, or null if the bar isn't
-  // ready yet. We prefer the LAST child (Share/Save end of the row) because the
-  // segmented Like/Dislike at the start is a different element type whose clone
-  // can mis-render; trailing action buttons (ytd-button-renderer /
-  // yt-button-view-model) are the cleanest single-button template.
-  function findActionBarTemplate() {
-    for (const sel of ACTION_BAR_SELECTORS) {
-      const bar = document.querySelector(sel);
-      if (!bar) continue;
-      const kids = Array.from(bar.children).filter(
-        (c) => c.tagName.toLowerCase().startsWith("ytd-") || c.tagName.toLowerCase().startsWith("yt-")
-      );
-      // Use the last real action button (skip any leftover markers/our own node).
-      for (let i = kids.length - 1; i >= 0; i--) {
-        const k = kids[i];
-        if (!k.hasAttribute("data-" + "musical")) return { bar, template: k };
-      }
-    }
-    return null;
+  function visible(el) {
+    return el && el.isConnected && !el.closest('[hidden], [aria-hidden="true"]') &&
+      el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   }
 
-  // Inject (or re-find) the pill. Idempotent: if our node already exists in the
-  // bar, just rebind the click handler and return it. Returns the pill node or
-  // null if the action bar isn't present (caller retries).
-  function injectActionBarButton() {
-    const found = findActionBarTemplate();
-    if (!found) {
+  function ensureActionBarButton() {
+    if (!onWatchPage) {
+      actionBtnEl?.remove();
       actionBtnEl = null;
-      return null;
-    }
-    const { bar, template } = found;
-
-    // Already injected and still attached? Rebind and reuse. (YouTube recreates
-    // the whole bar on navigation, so a stale reference is normal after nav.)
-    if (actionBtnEl && document.body.contains(actionBtnEl) && actionBtnEl.parentElement === bar) {
-      updateActionBtn();
-      return actionBtnEl;
+      return;
     }
 
-    // Drop any orphaned copy from a prior injection on this bar.
-    const stale = bar.querySelector("[" + "data-" + "musical='" + ACTION_BTN_MARKER + "']");
-    if (stale) stale.remove();
+    const roots = [...document.querySelectorAll("ytd-watch-flexy, ytd-watch-grid")]
+      .filter(visible);
+    const root = roots.find(el => el.getAttribute("video-id") === activeId)
+      || roots[0] || document;
+    let host;
+    for (const selector of hosts) {
+      host = [...root.querySelectorAll(selector)].find(visible);
+      if (host) break;
+    }
+    if (!host) return;
 
-    const clone = template.cloneNode(true);
-    clone.setAttribute("data-" + "musical", ACTION_BTN_MARKER);
-    clone.removeAttribute("hidden");
-    setGlyph(clone, "♫");
-    clone.setAttribute("aria-label", "musical: generate sing-along subtitles");
-    clone.title = "Generate sing-along subtitles for this song";
-    // cloneNode copies attributes/DOM but NOT listeners added via addEventListener,
-    // so the cloned template's native click (e.g. Share) does not carry over —
-    // safe to attach our own.
-    clone.addEventListener("click", onActionBtnClick);
-    bar.append(clone);
-    actionBtnEl = clone;
+    if (!actionBtnEl) {
+      // Clone only the plain HTML shell, never the Polymer renderer or
+      // Share/Save behavior. A late-loading menu must not block the control.
+      const native = host.querySelector("button.yt-spec-button-shape-next");
+      actionBtnEl = native ? native.cloneNode(false) : document.createElement("button");
+      for (const attr of actionBtnEl.getAttributeNames()) {
+        if (attr !== "class") actionBtnEl.removeAttribute(attr);
+      }
+      actionBtnEl.type = "button";
+      actionBtnEl.dataset.musical = "musical-action-btn";
+      actionBtnEl.addEventListener("click", onActionBtnClick);
+    }
+    if (actionBtnEl.parentElement !== host || !actionBtnEl.isConnected) {
+      document.querySelectorAll(buttonSelector).forEach(el => {
+        if (el !== actionBtnEl) el.remove();
+      });
+      host.prepend(actionBtnEl);
+    }
+    if (visible(actionBtnEl) && actionBtnEl.textContent ===
+        (generating ? "⏳" : currentRecord ? "⚙" : "♫") && !hiddenByDuration) return;
+    actionBtnEl.removeAttribute("hidden");
+    actionBtnEl.removeAttribute("aria-hidden");
     updateActionBtn();
-    return actionBtnEl;
   }
 
-  // Replace the glyph shown on our cloned action button. YouTube action buttons
-  // have TWO visible parts we must fully own: an icon (`.yt-spec-button-shape-
-  // next__icon` / `yt-icon`) and a label text span
-  // (`.yt-spec-button-shape-next__button-text-content` / the attributed-string
-  // span). If we only touch the icon, the cloned "Save"/"Share" label stays
-  // visible behind our glyph — that's the "blue box" artifact. So we DROP the
-  // label and put our glyph in the icon slot. (Our pills are icon-only: ♫/⚙/⏳.)
-  // Glyphs must be text-presentation characters (♫, ⚙): color emoji (e.g. 🎵)
-  // renders through the emoji font with its own fixed colors and ignores the
-  // button's inherited white.
   function setGlyph(el, glyph) {
-    // Remove the text label entirely so only the icon shows.
-    const label =
-      el.querySelector(".yt-spec-button-shape-next__button-text-content") ||
-      el.querySelector(".yt-core-attributed-string");
-    if (label && label.parentElement) label.parentElement.removeChild(label);
-
-    // Put our glyph where the icon was. The icon host is the innermost icon
-    // container; fall back to the button / the node itself for safety.
-    const iconHost =
-      el.querySelector(".yt-spec-button-shape-next__icon") ||
-      el.querySelector("yt-icon") ||
-      el.querySelector("button") ||
-      el;
-    iconHost.textContent = glyph;
+    if (el.textContent !== glyph) el.textContent = glyph;
   }
 
   // Reflect the current app state on the pill: glyph + tooltip + click target
@@ -430,44 +373,32 @@ let generating = false;
     else onTrigger();
   }
 
-  // The action bar appears asynchronously after yt-navigate-finish, so retry
-  // on a backoff until the template is found or we give up (~6s). Keeps a
-  // single timer across calls so re-navigation doesn't pile up loops.
-  let injectTimer = null;
-  function ensureActionBarButton() {
-    if (injectTimer) clearTimeout(injectTimer);
-    let tries = 0;
-    const tick = () => {
-      injectTimer = null;
-      if (injectActionBarButton()) return;
-      if (++tries > 24) return; // ~6s of 250ms spacing
-      injectTimer = setTimeout(tick, 250);
-    };
-    tick();
+  // A connected node can still be in a hidden, obsolete watch layout.
+  // Coalesce DOM churn; the slower check catches CSS-only layout changes
+  // and URL changes that do not emit yt-navigate-finish.
+  let scheduled = false;
+  function checkPage() {
+    if (document.hidden) return;
+    if (activeId !== getVideoId()) return onNavigate();
+    if (!onWatchPage) return;
+    const video = document.querySelector("#movie_player video, video.html5-main-video") || document.querySelector("video");
+    if (video && video !== attachedVideo) attachVideo();
+    ensureActionBarButton();
   }
 
-  // YouTube rebuilds the action bar at times OTHER than yt-navigate-finish:
-  // on watch→watch navigation the bar often still holds the PREVIOUS video's
-  // buttons when the retry above runs, so we inject and the loop exits — then
-  // seconds later YouTube swaps the row for the new video's buttons, discarding
-  // our clone with the old container, and no further navigate event fires.
-  // The pill then stayed hidden for the rest of the video. This guard watches
-  // for our node being detached and re-runs the retry loop; it also covers a
-  // bar that appears later than the retry window (its appearance is itself a
-  // mutation). Coalesces YouTube's constant DOM churn into one contains()
-  // check per burst. (Same technique Return YouTube Dislike uses to survive
-  // action-bar re-renders.)
-  let recheckScheduled = false;
   new MutationObserver(() => {
-    if (recheckScheduled) return;
-    recheckScheduled = true;
+    if (scheduled || !onWatchPage) return;
+    scheduled = true;
     setTimeout(() => {
-      recheckScheduled = false;
-      if (!onWatchPage) return;
-      if (actionBtnEl && document.body.contains(actionBtnEl)) return;
-      ensureActionBarButton();
-    }, 200);
-  }).observe(document.body, { childList: true, subtree: true });
+      scheduled = false;
+      if (!actionBtnEl?.isConnected || (!hiddenByDuration && !visible(actionBtnEl))) {
+        checkPage();
+      }
+    }, 150);
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(checkPage, 1500);
+  document.addEventListener("visibilitychange", checkPage);
+  window.addEventListener("pageshow", checkPage);
 
   function applyDisplay() {
     if (!overlayEl) return;
@@ -734,8 +665,10 @@ let generating = false;
       if (sanitizeRecord(rec)) {
         await api.storage.local.set({ [key]: rec });
       }
-      if (rec.v >= CURRENT_RECORD_V) return rec;
-      local = rec; // pre-v2: keep as a fallback while we ask the backend
+      // Refresh pre-release local copies once so corrected backend records
+      // show the right lyrics when the timing panel opens. Keep offline fallback.
+      if (rec.v >= CURRENT_RECORD_V && rec.refreshed) return rec;
+      local = rec;
     }
     // No usable local copy: check the backend cache (read-only, costs nothing —
     // this is NOT auto-processing). A hit is adopted and stored, so the pill
@@ -743,6 +676,7 @@ let generating = false;
     try {
       const resp = await sendWithRetry({ type: "get", videoId }, 2);
       if (resp && resp.ok && resp.rec && Array.isArray(resp.rec.lines)) {
+        resp.rec.refreshed = true;
         await api.storage.local.set({ [key]: resp.rec });
         return resp.rec;
       }
@@ -799,9 +733,10 @@ let generating = false;
   }
 
   function attachVideo() {
-    const v = document.querySelector("video");
+    const v = document.querySelector("#movie_player video, video.html5-main-video") || document.querySelector("video");
     if (!v) {
-      setTimeout(attachVideo, 500);
+      attachedVideo = null;
+      evaluateVisibility();
       return;
     }
     if (attachedVideo === v) {
@@ -809,6 +744,9 @@ let generating = false;
       forceOverlayRender(); // record may have loaded since we last attached
       return;
     }
+    attachedVideo?.removeEventListener("timeupdate", onTimeUpdate);
+    attachedVideo?.removeEventListener("loadedmetadata", evaluateVisibility);
+    attachedVideo?.removeEventListener("durationchange", evaluateVisibility);
     attachedVideo = v;
     v.addEventListener("timeupdate", onTimeUpdate);
     // Duration can arrive after we attach; re-evaluate the gate when it does.
@@ -892,39 +830,37 @@ let generating = false;
     renderLine(idx);
   }
 
+  let activeId;
+  let navigation = 0;
   async function onNavigate() {
-    ensureUI();
-    await loadDisplayPrefs();
     const id = getVideoId();
+    const changed = id !== activeId;
+    activeId = id;
     onWatchPage = !!id;
-    if (!id) {
-      // Off a watch page (home / search / channel): hide the pill, close any
-      // open panel, and clear any stale overlay from the previous video.
-      actionBtnEl = null; // the bar belongs to the previous page; drop the ref
-      updateActionBtn();
-      closeSyncPanel();
-      clearOverlay();
-      return;
-    }
-    currentRecord = await loadFromCache(id);
-    // Inject (or re-find) the action-bar pill. The bar appears asynchronously
-    // after navigation, so ensureActionBarButton retries until it's there.
-    ensureActionBarButton();
-    if (currentRecord) {
-      await loadSync(id);
-      attachVideo();
-      forceOverlayRender(); // show the current line immediately, no timeupdate wait
-    } else {
+    ensureUI();
+    if (changed) {
+      currentRecord = null;
+      currentLineIdx = -1;
       syncData = { global: 0, lines: [] };
       selectedLineIdx = -1;
       closeSyncPanel();
       clearOverlay();
-      // Attach the video even without a cached record: we need its duration to
-      // apply the >15 min gate (e.g. on a long non-music video with no cached
-      // subtitles). attachVideo is a no-op if no <video> exists yet.
-      attachVideo();
     }
+    // Mount before storage, messaging or backend availability can interfere.
+    ensureActionBarButton();
+    if (!id) return;
+    attachVideo();
+    if (!changed) return;
+    const token = ++navigation;
+    loadDisplayPrefs().catch(console.warn);
+    const record = await loadFromCache(id).catch(() => null);
+    if (token !== navigation || id !== getVideoId() || currentRecord) return;
+    currentRecord = record;
     updateActionBtn();
+    if (record) {
+      await loadSync(id);
+      if (token === navigation) forceOverlayRender();
+    }
   }
 
   function sendWithRetry(msg, attempts) {
@@ -961,6 +897,7 @@ let generating = false;
         }
         const rec = resp.rec;
         api.storage.local.set({ ["musical:" + id]: rec }).then(async () => {
+          if (id !== getVideoId()) { updateActionBtn(); return; }
           currentRecord = rec;
           currentLineIdx = -1;
           await loadSync(id); // preserve any existing sync for this video
@@ -1000,6 +937,7 @@ let generating = false;
         }
         const rec = resp.rec;
         api.storage.local.set({ ["musical:" + id]: rec }).then(async () => {
+          if (id !== getVideoId()) { updateActionBtn(); return; }
           currentRecord = rec;
           currentLineIdx = -1;
           // Clear manual sync deltas: the base timings were just rebuilt from
@@ -1022,5 +960,5 @@ let generating = false;
 
   window.addEventListener("yt-navigate-finish", onNavigate);
   document.addEventListener("DOMContentLoaded", onNavigate);
-  setTimeout(onNavigate, 1500);
+  onNavigate();
 })();
